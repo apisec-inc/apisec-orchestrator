@@ -47,10 +47,12 @@ parameters:
     displayName: Repositories scanned at once
     type: number
     default: 2
-  - name: poolName
-    displayName: Self-hosted agent pool (empty = Microsoft-hosted ubuntu-latest)
-    type: string
-    default: ''
+  # Microsoft-hosted by default. For a self-hosted pool: { name: <pool name> }
+  - name: pool
+    displayName: Agent pool
+    type: object
+    default:
+      vmImage: ubuntu-latest
 
 variables:
   - group: apisec-surface
@@ -59,15 +61,10 @@ variables:
   - name: ORGSCAN_DEFAULT_SPEC
     value: 'apisec-orgscan>=1.2,<2'
 
-pool:
-  ${{ if eq(parameters.poolName, '') }}:
-    vmImage: ubuntu-latest
-  ${{ else }}:
-    name: ${{ parameters.poolName }}
-
 jobs:
   - job: plan
     displayName: Plan
+    pool: ${{ parameters.pool }}
     timeoutInMinutes: 20
     steps:
       - checkout: self
@@ -77,20 +74,9 @@ jobs:
           versionSpec: '3.11'
       - bash: python -m pip install --quiet "${ORGSCAN_SPEC:-$ORGSCAN_DEFAULT_SPEC}"
         displayName: Install apisec-orgscan
-      # The previous run's store says which commit of each repo was last scanned.
-      # There is none on the first run; every repo then counts as changed.
-      - task: DownloadPipelineArtifact@2
-        displayName: Restore scan store
-        continueOnError: true
-        inputs:
-          source: specific
-          project: $(System.TeamProjectId)
-          pipeline: $(System.DefinitionId)
-          runVersion: latest
-          allowPartiallySucceededBuilds: true
-          allowFailedBuilds: true
-          artifact: push-ts-store
-          path: $(System.DefaultWorkingDirectory)/.cache
+      # Restores the newest scan store from this pipeline's recent runs (none
+      # on the first run: every repo then counts as changed), lists the
+      # organization and writes the scan matrix.
       - bash: apisec-orgscan plan
         name: plan
         displayName: Plan the scan
@@ -100,16 +86,14 @@ jobs:
           FORCE_FULL_SCAN: ${{ parameters.forceFullScan }}
           MAX_REPOS: ${{ parameters.maxRepos }}
           THROUGHPUT: ${{ parameters.throughput }}
-      - publish: $(System.DefaultWorkingDirectory)/.cache
-        artifact: push-ts-store-previous
-        displayName: Keep the restored store
-        condition: succeededOrFailed()
-        continueOnError: true
 
   - job: scan
     displayName: Scan
+    pool: ${{ parameters.pool }}
     dependsOn: plan
-    condition: and(succeeded(), ne(dependencies.plan.outputs['plan.count'], '0'))
+    condition: >-
+      and(in(dependencies.plan.result, 'Succeeded', 'SucceededWithIssues'),
+      ne(dependencies.plan.outputs['plan.count'], '0'))
     timeoutInMinutes: 60
     strategy:
       matrix: $[ dependencies.plan.outputs['plan.matrix'] ]
@@ -141,7 +125,7 @@ jobs:
           else
             AUTH="AUTHORIZATION: bearer $SYSTEM_ACCESSTOKEN"
           fi
-          git -c http.extraheader="$AUTH" clone --quiet --depth 1 --branch "$DEFAULT_BRANCH" "$REMOTE_URL" repo
+          git -c http.extraheader="$AUTH" clone --quiet --depth 1 --branch "$DEFAULT_BRANCH" "$REMOTE_URL" "repos/$REPO_NAME"
         displayName: Clone $(repo_full_name)
         workingDirectory: $(Pipeline.Workspace)
         env:
@@ -149,13 +133,14 @@ jobs:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           REMOTE_URL: $(remote_url)
           DEFAULT_BRANCH: $(default_branch)
+          REPO_NAME: $(repo_name)
       # Scan and record in one step: only a successful upload is recorded, and
       # a failed repo is retried next run. continueOnError keeps the other
       # repositories and the store update going; the run shows as partially
       # succeeded.
       - bash: |
           set -euo pipefail
-          apisec-orgscan scan "$(Pipeline.Workspace)/repo" --repo-id "$REPO_ID" \
+          apisec-orgscan scan "$(Pipeline.Workspace)/repos/$REPO_NAME" --repo-id "$REPO_ID" \
             --repo-full-name "$REPO_FULL_NAME" --repo-url "$REMOTE_URL" \
             --commit "$PUSHED_AT" --branch "$DEFAULT_BRANCH"
           if [ "$DRY_RUN" != "True" ]; then
@@ -167,6 +152,7 @@ jobs:
         env:
           REPO_ID: $(repo_id)
           REPO_FULL_NAME: $(repo_full_name)
+          REPO_NAME: $(repo_name)
           REMOTE_URL: $(remote_url)
           PUSHED_AT: $(pushed_at)
           DEFAULT_BRANCH: $(default_branch)
@@ -180,10 +166,12 @@ jobs:
 
   - job: update_store
     displayName: Update store
+    pool: ${{ parameters.pool }}
     dependsOn: [plan, scan]
     # Every run republishes the store, so the next run always finds it on the
     # latest run.
-    condition: and(always(), eq(dependencies.plan.result, 'Succeeded'))
+    # "SucceededWithIssues" is normal on a first run: there is no store to restore yet.
+    condition: and(always(), in(dependencies.plan.result, 'Succeeded', 'SucceededWithIssues'))
     timeoutInMinutes: 15
     steps:
       - checkout: self
@@ -193,13 +181,6 @@ jobs:
           versionSpec: '3.11'
       - bash: python -m pip install --quiet "${ORGSCAN_SPEC:-$ORGSCAN_DEFAULT_SPEC}"
         displayName: Install apisec-orgscan
-      - task: DownloadPipelineArtifact@2
-        displayName: Previous store
-        continueOnError: true
-        inputs:
-          source: current
-          artifact: push-ts-store-previous
-          path: $(System.DefaultWorkingDirectory)/.cache
       - task: DownloadPipelineArtifact@2
         displayName: This run's scan records
         continueOnError: true
@@ -213,6 +194,8 @@ jobs:
           find "$(Pipeline.Workspace)/updates" -name '*.json' -exec cp {} ts-updates/ \; 2>/dev/null || true
           apisec-orgscan merge
         displayName: Merge
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       - publish: $(System.DefaultWorkingDirectory)/.cache/push-ts-store.json
         artifact: push-ts-store
         displayName: Save scan store

@@ -31,6 +31,8 @@ def test_store_is_republished_on_every_run_the_plan_succeeds():
     cond = _jobs()["update_store"]["condition"]
     assert "always()" in cond and "dependencies.plan.result" in cond
     assert "plan.count" not in cond
+    # A first run has no store to restore, so plan ends SucceededWithIssues.
+    assert "SucceededWithIssues" in cond
 
 
 def test_only_a_successful_upload_is_recorded():

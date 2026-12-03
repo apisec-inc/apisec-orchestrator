@@ -91,10 +91,16 @@ def _plan_azure(env: Mapping[str, str]) -> int:
     for warning in warnings:
         _warn(warning)
 
-    # The pipeline downloads the previous run's store before this step.
+    store.restore_azure(env)
     cache = store.load()
     print(f"Store: {len(cache)} repos known.", file=sys.stderr)
 
+    if kind == "bearer":
+        _warn(
+            "ADO_READ_PAT is not set, so the job token is used. With 'Protect access to repositories in "
+            "YAML pipelines' on (the Azure DevOps default) it reaches only this pipeline's own repository; "
+            "set ADO_READ_PAT (Code: Read) to scan the organization."
+        )
     projects = [p.strip() for p in env.get("ADO_PROJECTS", "").split(",") if p.strip()]
     org_repos = azure_repos.list_repos(org_url, token, kind, projects or None)
 
@@ -104,6 +110,12 @@ def _plan_azure(env: Mapping[str, str]) -> int:
     host_name = env.get("BUILD_REPOSITORY_NAME", "").strip()
     if host_project and host_name:
         exclude.add(azure_repos.full_name(org, host_project, host_name))
+    if org_repos and all(r["full_name"] in exclude for r in org_repos) and kind == "bearer":
+        return _error(
+            "The job token can see only this pipeline's own repository, so there is nothing to scan. "
+            "Set the ADO_READ_PAT secret (Code: Read), or turn off 'Protect access to repositories in "
+            "YAML pipelines' and grant the build service Read on the repositories."
+        )
     empty = frozenset(r["full_name"] for r in org_repos if r.get("empty"))
     if empty:
         print(f"Skipping empty repos: {', '.join(sorted(empty))}", file=sys.stderr)
@@ -341,7 +353,9 @@ def cmd_record(args: argparse.Namespace, _: Mapping[str, str]) -> int:
 
 
 def cmd_merge(_: argparse.Namespace, env: Mapping[str, str]) -> int:
-    if ci.provider(env) == ci.GITHUB:
+    if ci.provider(env) == ci.AZURE:
+        store.restore_azure(env)
+    else:
         store.restore(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""))
     current = store.load()
     applied = store.merge(current)

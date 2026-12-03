@@ -180,6 +180,7 @@ def test_azure_annotations_go_to_stdout(capsys):
 def azure_plan_env(ado, monkeypatch):
     monkeypatch.setenv("SCM_PROVIDER", "azure")
     monkeypatch.setattr(settings, "newest_cli_version", lambda: "1.4.2")
+    monkeypatch.setattr(store, "restore_azure", lambda env: False)
     return {
         "SCM_PROVIDER": "azure",
         "SYSTEM_COLLECTIONURI": ORG_URL,
@@ -336,6 +337,7 @@ def test_azure_merge_does_not_call_github(monkeypatch):
         raise AssertionError("no Actions artifacts API on Azure")
 
     monkeypatch.setattr(store, "restore", boom)
+    monkeypatch.setattr(store, "restore_azure", lambda env: False)
     assert cli.main(["record", "--repo-id", "g1", "--pushed-at", "aaa"]) == 0
     assert cli.main(["merge"]) == 0
     assert store.load()["g1"]["pushed_at"] == "aaa"
@@ -344,3 +346,76 @@ def test_azure_merge_does_not_call_github(monkeypatch):
 def test_an_undefined_pipeline_secret_is_treated_as_unset():
     env = {"ADO_READ_PAT": "$(ADO_READ_PAT)", "SYSTEM_ACCESSTOKEN": "job-token"}
     assert cli.azure_credential(env) == ("bearer", "job-token")
+
+
+def test_job_token_that_sees_only_its_own_repo_fails_loudly(azure_plan_env, monkeypatch, capsys):
+    env = {k: v for k, v in azure_plan_env.items() if k != "ADO_READ_PAT"}
+    env["SYSTEM_ACCESSTOKEN"] = "job-token"
+    host = {
+        "id": "g5",
+        "full_name": "Contoso/Payments/apisec-orgscan",
+        "name": "apisec-orgscan",
+        "pushed_at": "e",
+    }
+    monkeypatch.setattr(azure_repos, "list_repos", lambda *a, **k: [host])
+    assert cli.cmd_plan(argparse.Namespace(), env) == 1
+    out = capsys.readouterr().out
+    assert "type=warning" in out and "ADO_READ_PAT" in out
+    assert "type=error" in out and "only this pipeline's own repository" in out
+
+
+def _zip(name, data):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"push-ts-store/{name}", data)
+    return buf.getvalue()
+
+
+def test_store_restores_from_the_newest_run_that_has_one(monkeypatch):
+    """A failed run without a store must not lose it: look back past it."""
+
+    class Raw:
+        def __init__(self, data):
+            self._d = data
+            self.headers = {"Content-Type": "application/zip"}
+
+        def read(self):
+            return self._d
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def urlopen(req):
+        url = req.full_url
+        if "/_apis/build/builds?" in url:
+            return Resp({"value": [{"id": 30}, {"id": 29}, {"id": 28}, {"id": 27}]})
+        if "/builds/29/artifacts" in url or "/builds/30/artifacts" in url:
+            return Resp({})  # failed run 29 published no store
+        if "/builds/28/artifacts" in url:
+            return Resp({"name": "push-ts-store", "resource": {"downloadUrl": "https://x/dl?format=zip"}})
+        if url.startswith("https://x/dl"):
+            return Raw(_zip("push-ts-store.json", json.dumps({"g1": {"pushed_at": "aaa"}})))
+        raise AssertionError(url)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    env = {
+        "SYSTEM_COLLECTIONURI": ORG_URL,
+        "SYSTEM_TEAMPROJECTID": "p1",
+        "SYSTEM_DEFINITIONID": "6",
+        "BUILD_BUILDID": "30",
+        "SYSTEM_ACCESSTOKEN": "job-token",
+    }
+    assert store.restore_azure(env) is True
+    assert store.load() == {"g1": {"pushed_at": "aaa"}}
+
+
+def test_store_restore_without_pipeline_variables_is_a_warning(capsys, monkeypatch):
+    monkeypatch.setenv("SCM_PROVIDER", "azure")
+    assert store.restore_azure({}) is False
+    assert "type=warning" in capsys.readouterr().out
