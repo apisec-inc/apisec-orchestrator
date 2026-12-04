@@ -12,10 +12,11 @@ import sys
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import github
+from . import azure, ci, github
 
 ARTIFACT = "push-ts-store"
 STORE_PATH = Path(".cache/push-ts-store.json")
@@ -60,6 +61,63 @@ def restore(repo: str, token: str, path: Path = STORE_PATH) -> bool:
             file=sys.stderr,
         )
         return False
+
+
+def restore_azure(env: Mapping[str, str], path: Path = STORE_PATH, lookback: int = 25) -> bool:
+    """Newest ``push-ts-store`` among this pipeline's recent runs. False when there is none.
+
+    Looking back past the latest run means one failed run does not lose the
+    store, as on GitHub, where the newest unexpired artifact is used.
+    """
+    base = azure.org_url(env.get("SYSTEM_COLLECTIONURI", ""))
+    project = env.get("SYSTEM_TEAMPROJECTID", "").strip()
+    definition = env.get("SYSTEM_DEFINITIONID", "").strip()
+    current = env.get("BUILD_BUILDID", "").strip()
+    token = env.get("SYSTEM_ACCESSTOKEN", "").strip()
+    if not (base and project and definition and token) or token.startswith("$("):
+        ci.warn(
+            "Could not restore the scan store (pipeline variables missing); every repo counts as changed."
+        )
+        return False
+    try:
+        builds, _ = azure.get(
+            azure.with_query(
+                f"{base}{project}/_apis/build/builds",
+                definitions=definition,
+                statusFilter="completed",
+                queryOrder="finishTimeDescending",
+                **{"$top": str(lookback), "api-version": azure.API_VERSION},
+            ),
+            token,
+            "bearer",
+        )
+        for build in (builds or {}).get("value", []):
+            if str(build.get("id")) == current:
+                continue
+            art, _ = azure.get(
+                azure.with_query(
+                    f"{base}{project}/_apis/build/builds/{build['id']}/artifacts",
+                    artifactName=ARTIFACT,
+                    **{"api-version": azure.API_VERSION},
+                ),
+                token,
+                "bearer",
+            )
+            url = ((art or {}).get("resource") or {}).get("downloadUrl")
+            if not url:
+                continue
+            with urllib.request.urlopen(azure.request(url, token, "bearer")) as resp:
+                archive = zipfile.ZipFile(io.BytesIO(resp.read()))
+            member = next(n for n in archive.namelist() if n.endswith(path.name))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(archive.read(member))
+            print(f"Restored store from run {build['id']}", file=sys.stderr)
+            return True
+    except (urllib.error.URLError, KeyError, StopIteration, zipfile.BadZipFile) as exc:
+        ci.warn(f"Could not restore the scan store ({exc}); every repo counts as changed this run.")
+        return False
+    print("No previous store; every repo counts as changed.", file=sys.stderr)
+    return False
 
 
 def record(repo_id: str, pushed_at: str, updates_dir: Path = UPDATES_DIR) -> Path:

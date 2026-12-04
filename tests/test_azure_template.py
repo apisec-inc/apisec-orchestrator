@@ -1,0 +1,51 @@
+from pathlib import Path
+
+import yaml
+
+TEMPLATE = Path(__file__).parent.parent / "templates" / "azure-pipelines" / "apisec-scan.yml"
+
+
+def _pipeline():
+    return yaml.safe_load(TEMPLATE.read_text())
+
+
+def _jobs():
+    return {j["job"]: j for j in _pipeline()["jobs"]}
+
+
+def test_runs_nightly_even_without_changes_and_never_on_push():
+    p = _pipeline()
+    assert p["trigger"] == "none" and p["pr"] == "none"
+    assert p["schedules"][0]["always"] is True
+
+
+def test_plan_scan_and_store_jobs_share_one_stage():
+    jobs = _jobs()
+    assert list(jobs) == ["plan", "scan", "update_store"]
+    # The documented dynamic-matrix form reads a job output in the same stage.
+    assert jobs["scan"]["strategy"]["matrix"] == "$[ dependencies.plan.outputs['plan.matrix'] ]"
+    assert any(s.get("name") == "plan" for s in jobs["plan"]["steps"])
+
+
+def test_store_is_republished_on_every_run_the_plan_succeeds():
+    cond = _jobs()["update_store"]["condition"]
+    assert "always()" in cond and "dependencies.plan.result" in cond
+    assert "plan.count" not in cond
+    # A first run has no store to restore, so plan ends SucceededWithIssues.
+    assert "SucceededWithIssues" in cond
+
+
+def test_only_a_successful_upload_is_recorded():
+    analyze = next(s for s in _jobs()["scan"]["steps"] if "apisec-orgscan scan" in s.get("bash", ""))
+    script = analyze["bash"]
+    assert "set -euo pipefail" in script
+    assert script.index("apisec-orgscan scan") < script.index("apisec-orgscan record")
+    assert analyze["continueOnError"] is True
+
+
+def test_scan_passes_what_the_cli_needs_for_azure():
+    analyze = next(s for s in _jobs()["scan"]["steps"] if "apisec-orgscan scan" in s.get("bash", ""))
+    for flag in ("--repo-url", "--commit", "--branch", "--repo-full-name", "--repo-id"):
+        assert flag in analyze["bash"]
+    assert analyze["env"]["APISEC_PAT"] == "$(APISEC_TOKEN)"
+    assert "SCM_PROVIDER" in {v["name"] for v in _pipeline()["variables"] if "name" in v}
