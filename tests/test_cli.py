@@ -126,6 +126,7 @@ def test_plan_requires_target_org(plan_env):
 @pytest.fixture
 def ran(monkeypatch):
     calls = []
+    monkeypatch.setattr(settings, "installed_cli_version", lambda: "1.7.1")
 
     def _call(cmd, env):
         calls.append((cmd, env))
@@ -153,7 +154,6 @@ def test_scan_runs_surface_with_settings(ran):
         "https://api.example",
     ]
     assert child["APISEC_RUN_PROFILE"] == "legacy"
-    assert child["APISEC_REGISTRATION_CODE"] == "ci-orchestrator"
     assert "APISEC_SURFACE_LLM_EXTRACTION" not in child
 
 
@@ -225,9 +225,43 @@ def test_scan_makes_no_apisec_calls_of_its_own(ran, monkeypatch):
     assert _scan({"APISEC_ENDPOINT": "https://a", "APISEC_PAT": "t"}, "acme/api") == 0
 
 
-def test_scan_passes_registration_code_when_set(ran):
+@pytest.mark.parametrize("code", [None, "", " "])
+def test_scan_gives_an_older_cli_the_placeholder_when_no_code_is_set(ran, code):
+    # CLIs before 1.8.0 stop at a prompt, or exit, on a first run with no code.
+    env = {"APISEC_ENDPOINT": "https://a", "APISEC_PAT": "t"}
+    if code is not None:
+        env["APISEC_REGISTRATION_CODE"] = code
+    _scan(env)
+    assert ran[0][1]["APISEC_REGISTRATION_CODE"] == "ci-orchestrator"
+
+
+@pytest.mark.parametrize("code", [None, "", " "])
+def test_scan_sets_no_code_for_a_cli_that_never_asks(ran, monkeypatch, code):
+    monkeypatch.setattr(settings, "installed_cli_version", lambda: settings.CLI_NO_REGISTRATION_CODE_VERSION)
+    env = {"APISEC_ENDPOINT": "https://a", "APISEC_PAT": "t"}
+    if code is not None:
+        env["APISEC_REGISTRATION_CODE"] = code
+    _scan(env)
+    assert "APISEC_REGISTRATION_CODE" not in ran[0][1]
+
+
+@pytest.mark.parametrize("cli", ["1.7.1", "1.8.0"])
+def test_scan_passes_registration_code_when_set(ran, monkeypatch, cli):
+    monkeypatch.setattr(settings, "installed_cli_version", lambda: cli)
     _scan({"APISEC_ENDPOINT": "https://a", "APISEC_PAT": "t", "APISEC_REGISTRATION_CODE": " acme-reg "})
     assert ran[0][1]["APISEC_REGISTRATION_CODE"] == "acme-reg"
+
+
+@pytest.mark.parametrize("version", ["1.7.1", "1.8.0"])
+def test_plan_never_asks_for_a_registration_code(plan_env, monkeypatch, capsys, version):
+    env, out = plan_env
+    env = {k: v for k, v in env.items() if k != "APISEC_REGISTRATION_CODE"}
+    monkeypatch.setattr(settings, "newest_cli_version", lambda: version)
+    assert cli.cmd_plan(None, env) == 0
+    assert _outputs(out)["cli_version"] == version
+    err = capsys.readouterr().err
+    assert "REGISTRATION_CODE" not in err
+    assert "::warning" not in err
 
 
 def test_scan_dry_run_needs_no_token_and_passes_flag(ran):

@@ -178,7 +178,11 @@ def cmd_scan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     if env.get("APISEC_INTEGRATIONS_URL", "").strip():
         child["APISEC_INTEGRATIONS_URL"] = env["APISEC_INTEGRATIONS_URL"].strip()
     child["APISEC_CLIENT_SOURCE"] = "github-actions"
-    child["APISEC_REGISTRATION_CODE"] = settings.registration_code(env)
+    code = settings.registration_code(env, settings.installed_cli_version())
+    if code:
+        child["APISEC_REGISTRATION_CODE"] = code
+    else:
+        child.pop("APISEC_REGISTRATION_CODE", None)
     child["APISEC_RUN_PROFILE"] = env.get("RUN_PROFILE") or "surface"
     if env.get("APISEC_LLM_ENRICHMENT", "").strip():
         child["APISEC_SURFACE_LLM_EXTRACTION"] = env["APISEC_LLM_ENRICHMENT"].strip()
