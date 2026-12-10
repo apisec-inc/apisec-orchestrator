@@ -49,3 +49,28 @@ def test_scan_passes_what_the_cli_needs_for_azure():
         assert flag in analyze["bash"]
     assert analyze["env"]["APISEC_PAT"] == "$(APISEC_TOKEN)"
     assert "SCM_PROVIDER" in {v["name"] for v in _pipeline()["variables"] if "name" in v}
+
+
+def _bash_steps():
+    return [s["bash"] for j in _jobs().values() for s in j["steps"] if "bash" in s]
+
+
+def test_installs_use_python3_in_a_virtual_environment():
+    # Ubuntu has no "python" command and refuses system-wide pip installs (PEP 668).
+    installs = [b for b in _bash_steps() if "pip install" in b]
+    assert len(installs) == 3
+    for script in installs:
+        assert "python -m pip" not in script
+        assert "python3 -m venv" in script
+        assert "task.prependpath" in script
+
+
+def test_later_jobs_install_the_orgscan_version_the_plan_job_used():
+    jobs = _jobs()
+    plan_step = next(s for s in jobs["plan"]["steps"] if s.get("name") == "plan")
+    assert "variable=orgscan_version;isOutput=true" in plan_step["bash"]
+    for name in ("scan", "update_store"):
+        expected = "$[ dependencies.plan.outputs['plan.orgscan_version'] ]"
+        assert jobs[name]["variables"]["ORGSCAN_VERSION"] == expected
+        install = next(s["bash"] for s in jobs[name]["steps"] if "pip install" in s.get("bash", ""))
+        assert '"apisec-orgscan==$ORGSCAN_VERSION"' in install
