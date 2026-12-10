@@ -14,10 +14,9 @@ sent to APIsec.
    `.github/workflows/apisec-scan.yml`.
 2. Give the workflow read access to the repositories to scan, either with a GitHub App (recommended) or a
    personal access token. See [GitHub access](#github-access).
-3. Add the secret `APISEC_TOKEN` (your APIsec personal access token) and the variables `APISEC_ENDPOINT`
-   (your APIsec API URL, e.g. `https://api.apisecapps.com`) and `APISEC_REGISTRATION_CODE` (the
-   registration code APIsec gave you). Use Settings → Secrets and variables → Actions, at org or
-   repository level.
+3. Add the secret `APISEC_TOKEN` (your APIsec personal access token) and the variable `APISEC_ENDPOINT`
+   (your APIsec API URL, e.g. `https://api.apisecapps.com`). Use Settings → Secrets and variables →
+   Actions, at org or repository level.
 4. Actions → **APIsec Surface org scan** → **Run workflow**. Optionally enable **dry_run** first to
    verify setup (repos are analyzed locally; nothing is uploaded to APIsec).
 5. Run without **dry_run** to upload results. After that, scans run nightly at 02:00 UTC.
@@ -79,6 +78,7 @@ access to the org. If both are set, the app is used.
 | `EXCLUDE_REPOS` | | Comma-separated `owner/repo` names to skip |
 | `APISEC_LLM_ENRICHMENT` | on | `0` keeps source snippets out of LLM-assisted route discovery |
 | `APISEC_CLI_VERSION` | newest 1.x | Pin the Surface CLI to one release, e.g. `1.2.0`, for change control or to hold back a bad release |
+| `APISEC_REGISTRATION_CODE` | | Legacy, not needed. If set, it is passed to the Surface CLI unchanged |
 
 Self-hosted runners and larger runners must run Linux (x64 or arm64) with git, and need outbound access
 to GitHub, PyPI and `APISEC_ENDPOINT`, including when a larger runner uses private networking; each job

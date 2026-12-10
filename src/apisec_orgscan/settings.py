@@ -102,13 +102,36 @@ def cli_version(
     return CLI_MIN_VERSION, (f"Could not resolve the newest {CLI_REQUIREMENT}; using {CLI_MIN_VERSION}.")
 
 
-# Used only until the customer sets APISEC_REGISTRATION_CODE, which APIsec
-# will start enforcing.
+# The first Surface CLI that never asks for a registration code (ApisecSurfaceCore
+# #469). Older ones stop at a prompt, or exit "No registration code found", on a
+# first run with no code, so scans give them a placeholder. A code the customer
+# sets is passed through to any version; nothing requires one. If #469 ships in
+# another release than 1.8.0, change this constant (and its test) to match.
+CLI_NO_REGISTRATION_CODE_VERSION = "1.8.0"
 REGISTRATION_CODE_PLACEHOLDER = "ci-orchestrator"
 
 
-def registration_code(env: Mapping[str, str]) -> str:
-    return env.get("APISEC_REGISTRATION_CODE", "").strip() or REGISTRATION_CODE_PLACEHOLDER
+def installed_cli_version() -> str | None:
+    """The Surface CLI version installed here (the one a scan job runs), or None."""
+    try:
+        return importlib.metadata.version("apisec-surface")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def registration_code(env: Mapping[str, str], cli: str | None) -> str | None:
+    """APISEC_REGISTRATION_CODE for Surface CLI version *cli*, or None to leave it unset.
+
+    The customer's code if set; otherwise the placeholder, but only for a CLI
+    older than CLI_NO_REGISTRATION_CODE_VERSION (or an unknown one).
+    """
+    code = env.get("APISEC_REGISTRATION_CODE", "").strip()
+    if code:
+        return code
+    release = _release(cli or "")
+    if release and release >= _release(CLI_NO_REGISTRATION_CODE_VERSION):
+        return None
+    return REGISTRATION_CODE_PLACEHOLDER
 
 
 def resolve(
@@ -124,11 +147,4 @@ def resolve(
         "throughput": str(throughput(env)),
         "scan_mode": mode,
     }
-    code_warning = (
-        None
-        if env.get("APISEC_REGISTRATION_CODE", "").strip()
-        else "Set the APISEC_REGISTRATION_CODE variable to your APIsec registration code; until then, "
-        f"scans register with the placeholder {REGISTRATION_CODE_PLACEHOLDER}. If it is set, your workflow "
-        "file is from before 1.1 and doesn't pass it on: copy the current template."
-    )
-    return settings, [w for w in (profile_warning, version_warning, mode_warning, code_warning) if w]
+    return settings, [w for w in (profile_warning, version_warning, mode_warning) if w]

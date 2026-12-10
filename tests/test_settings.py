@@ -37,19 +37,54 @@ def test_invalid_run_profile_falls_back_with_warning():
 
 
 def test_cli_version_defaults_to_newest_compatible_release():
-    resolved, warnings = settings.resolve({"APISEC_REGISTRATION_CODE": "123-456"}, newest=lambda: "1.9.0")
+    resolved, warnings = settings.resolve({}, newest=lambda: "1.9.0")
     assert resolved["cli_version"] == "1.9.0"
     assert warnings == []
 
 
-def test_missing_registration_code_warns_and_uses_the_placeholder():
-    _, warnings = settings.resolve({"APISEC_REGISTRATION_CODE": " "}, newest=lambda: "1.9.0")
-    assert warnings == [
-        "Set the APISEC_REGISTRATION_CODE variable to your APIsec registration code; until then, "
-        "scans register with the placeholder ci-orchestrator. If it is set, your workflow "
-        "file is from before 1.1 and doesn't pass it on: copy the current template."
-    ]
-    assert settings.registration_code({}) == "ci-orchestrator"
+@pytest.mark.parametrize("cli", ["1.7.1", settings.CLI_NO_REGISTRATION_CODE_VERSION, "1.9.0"])
+@pytest.mark.parametrize("code", ["", " ", "123-456"])
+def test_no_warning_asks_for_a_registration_code(cli, code):
+    resolved, warnings = settings.resolve(
+        {"APISEC_CLI_VERSION": cli, "APISEC_REGISTRATION_CODE": code}, newest=lambda: "1.9.0"
+    )
+    assert resolved["cli_version"] == cli
+    assert warnings == []
+
+
+def test_registration_code_gate_is_the_first_cli_without_the_prompt():
+    assert settings.CLI_NO_REGISTRATION_CODE_VERSION == "1.8.0"
+
+
+@pytest.mark.parametrize("cli", ["1.2.0", "1.7.1", None, "", "not-a-version"])
+def test_older_or_unknown_cli_without_a_code_gets_the_placeholder(cli):
+    assert settings.registration_code({}, cli) == "ci-orchestrator"
+    assert settings.registration_code({"APISEC_REGISTRATION_CODE": " "}, cli) == "ci-orchestrator"
+
+
+@pytest.mark.parametrize("cli", ["1.8.0", "1.8.0rc1", "1.8.1", "1.10.0"])
+def test_cli_without_the_prompt_gets_no_placeholder(cli):
+    assert settings.registration_code({}, cli) is None
+    assert settings.registration_code({"APISEC_REGISTRATION_CODE": " "}, cli) is None
+
+
+@pytest.mark.parametrize("cli", ["1.7.1", "1.8.0", None])
+def test_a_set_registration_code_is_passed_through_to_any_cli(cli):
+    assert settings.registration_code({"APISEC_REGISTRATION_CODE": " 123-456 "}, cli) == "123-456"
+
+
+def test_installed_cli_version_reads_the_package(monkeypatch):
+    versions = {"apisec-surface": "1.8.0"}
+    monkeypatch.setattr(settings.importlib.metadata, "version", versions.__getitem__)
+    assert settings.installed_cli_version() == "1.8.0"
+
+
+def test_installed_cli_version_none_when_not_installed(monkeypatch):
+    def _missing(name):
+        raise settings.importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(settings.importlib.metadata, "version", _missing)
+    assert settings.installed_cli_version() is None
 
 
 def test_cli_version_variable_pins_without_lookup():

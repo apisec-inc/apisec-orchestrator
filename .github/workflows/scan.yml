@@ -21,7 +21,7 @@ name: APIsec Surface org scan
 #   TARGET_ORG             Scan another org than the caller's.
 #   EXCLUDE_REPOS          Comma-separated owner/repo names to skip.
 #   APISEC_LLM_ENRICHMENT  0 to keep source snippets out of LLM gap-filling.
-#   APISEC_REGISTRATION_CODE  Your APIsec registration code. Required.
+#   APISEC_REGISTRATION_CODE  Optional, legacy: not needed. Passed to the Surface CLI if set.
 #   APISEC_CLI_VERSION     Pin the Surface CLI version. Default: newest compatible 1.x.
 #   APISEC_CONNECTION_ID   GitHub App connection id in APIsec (enables scan-plan from inventory).
 #   APISEC_INTEGRATIONS_URL  External Integrations base URL (optional; derived from APISEC_ENDPOINT).
