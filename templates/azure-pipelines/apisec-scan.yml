@@ -1,0 +1,225 @@
+# APIsec Surface org scan for Azure Repos.
+#
+# Commit this file to a repository in your Azure DevOps project (for example
+# "apisec-orgscan") and create a pipeline from it. Each night it lists the
+# repositories in your organization, scans those whose default branch has a new
+# commit since the last run, and uploads the results to APIsec.
+#
+# Variables (a variable group named "apisec-surface", or pipeline variables):
+#   APISEC_TOKEN              secret  APIsec API token with Create App and Get App
+#   APISEC_ENDPOINT                   your APIsec API URL, e.g. https://api.apisecapps.com
+#   APISEC_REGISTRATION_CODE          your APIsec registration code
+#   ADO_READ_PAT              secret  Azure DevOps PAT with Code (Read). Needed while
+#                                     "Protect access to repositories in YAML pipelines"
+#                                     is on (the default), and for other organizations.
+#   ADO_PROJECTS                      optional: comma-separated projects; empty = every
+#                                     project the token can read
+#   EXCLUDE_REPOS                     optional: comma-separated org/project/repo names
+#   APISEC_CLI_VERSION                optional: pin the Surface CLI (floor 1.2.0)
+#   APISEC_RUN_PROFILE                optional: surface (default) or legacy
+#   APISEC_LLM_ENRICHMENT             optional: passed to the CLI as APISEC_SURFACE_LLM_EXTRACTION
+#   ORGSCAN_SPEC                      optional: pip requirement for apisec-orgscan
+
+trigger: none
+pr: none
+
+schedules:
+  - cron: '0 2 * * *'   # 02:00 UTC
+    displayName: Nightly APIsec Surface org scan
+    branches:
+      include: [main]
+    always: true        # run even when this repository has not changed
+
+parameters:
+  - name: dryRun
+    displayName: Dry run (analyze, upload nothing)
+    type: boolean
+    default: false
+  - name: forceFullScan
+    displayName: Rescan every repository
+    type: boolean
+    default: false
+  - name: maxRepos
+    displayName: Most repositories this run (0 = up to 250)
+    type: number
+    default: 0
+  - name: throughput
+    displayName: Repositories scanned at once
+    type: number
+    default: 2
+  # Microsoft-hosted by default. For a self-hosted pool: { name: <pool name> }
+  - name: pool
+    displayName: Agent pool
+    type: object
+    default:
+      vmImage: ubuntu-latest
+
+variables:
+  - group: apisec-surface
+  - name: SCM_PROVIDER
+    value: azure
+  - name: ORGSCAN_DEFAULT_SPEC
+    value: 'apisec-orgscan>=1.2,<2'
+
+jobs:
+  - job: plan
+    displayName: Plan
+    pool: ${{ parameters.pool }}
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        fetchDepth: 1
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: '3.11'
+      # Installs into a virtual environment: Ubuntu's system Python refuses
+      # pip installs (PEP 668), and has python3 but no "python". On your own
+      # agents, Python 3.11+ needs its venv module (Ubuntu: python3-venv).
+      - bash: |
+          set -euo pipefail
+          python3 -m venv "$(Agent.TempDirectory)/orgscan"
+          "$(Agent.TempDirectory)/orgscan/bin/python" -m pip install --quiet "${ORGSCAN_SPEC:-$ORGSCAN_DEFAULT_SPEC}"
+          echo "##vso[task.prependpath]$(Agent.TempDirectory)/orgscan/bin"
+        displayName: Install apisec-orgscan
+      # Restores the newest scan store from this pipeline's recent runs (none
+      # on the first run: every repo then counts as changed), lists the
+      # organization and writes the scan matrix.
+      - bash: |
+          set -euo pipefail
+          apisec-orgscan plan
+          echo "##vso[task.setvariable variable=orgscan_version;isOutput=true]$(apisec-orgscan --version)"
+        name: plan
+        displayName: Plan the scan
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          ADO_READ_PAT: $(ADO_READ_PAT)
+          FORCE_FULL_SCAN: ${{ parameters.forceFullScan }}
+          MAX_REPOS: ${{ parameters.maxRepos }}
+          THROUGHPUT: ${{ parameters.throughput }}
+
+  - job: scan
+    displayName: Scan
+    pool: ${{ parameters.pool }}
+    dependsOn: plan
+    condition: >-
+      and(in(dependencies.plan.result, 'Succeeded', 'SucceededWithIssues'),
+      ne(dependencies.plan.outputs['plan.count'], '0'))
+    timeoutInMinutes: 60
+    strategy:
+      matrix: $[ dependencies.plan.outputs['plan.matrix'] ]
+      maxParallel: ${{ parameters.throughput }}
+    variables:
+      CLI_VERSION: $[ dependencies.plan.outputs['plan.cli_version'] ]
+      ORGSCAN_VERSION: $[ dependencies.plan.outputs['plan.orgscan_version'] ]
+      RUN_PROFILE: $[ dependencies.plan.outputs['plan.run_profile'] ]
+    steps:
+      - checkout: self
+        fetchDepth: 1
+        path: host
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: '3.11'
+      - bash: |
+          set -euo pipefail
+          python3 -m venv "$(Agent.TempDirectory)/orgscan"
+          # The same apisec-orgscan the plan job installed, even if a release
+          # lands mid-run.
+          "$(Agent.TempDirectory)/orgscan/bin/python" -m pip install --quiet \
+            "${ORGSCAN_SPEC:-$ORGSCAN_DEFAULT_SPEC}" "apisec-orgscan==$ORGSCAN_VERSION" "apisec-surface==$CLI_VERSION"
+          echo "##vso[task.prependpath]$(Agent.TempDirectory)/orgscan/bin"
+          "$(Agent.TempDirectory)/orgscan/bin/apisec-surface" telemetry off || true
+        workingDirectory: $(Pipeline.Workspace)/host
+        displayName: Install
+      # A PAT is used when set: with "Protect access to repositories in YAML
+      # pipelines" on, the job token cannot clone repositories this pipeline
+      # does not name, and the matrix is only known at run time.
+      - bash: |
+          set -euo pipefail
+          # An undefined secret reaches the script as the literal "$(ADO_READ_PAT)".
+          case "${ADO_READ_PAT:-}" in '$('*) ADO_READ_PAT="" ;; esac
+          if [ -n "${ADO_READ_PAT:-}" ]; then
+            AUTH="AUTHORIZATION: basic $(printf ':%s' "$ADO_READ_PAT" | base64 | tr -d '\n')"
+          else
+            AUTH="AUTHORIZATION: bearer $SYSTEM_ACCESSTOKEN"
+          fi
+          git -c http.extraheader="$AUTH" clone --quiet --depth 1 --branch "$DEFAULT_BRANCH" "$REMOTE_URL" "repos/$REPO_NAME"
+        displayName: Clone $(repo_full_name)
+        workingDirectory: $(Pipeline.Workspace)
+        env:
+          ADO_READ_PAT: $(ADO_READ_PAT)
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          REMOTE_URL: $(remote_url)
+          DEFAULT_BRANCH: $(default_branch)
+          REPO_NAME: $(repo_name)
+      # Scan and record in one step: only a successful upload is recorded, and
+      # a failed repo is retried next run. continueOnError keeps the other
+      # repositories and the store update going; the run shows as partially
+      # succeeded.
+      - bash: |
+          set -euo pipefail
+          apisec-orgscan scan "$(Pipeline.Workspace)/repos/$REPO_NAME" --repo-id "$REPO_ID" \
+            --repo-full-name "$REPO_FULL_NAME" --repo-url "$REMOTE_URL" \
+            --commit "$PUSHED_AT" --branch "$DEFAULT_BRANCH"
+          if [ "$DRY_RUN" != "True" ]; then
+            apisec-orgscan record --repo-id "$REPO_ID" --pushed-at "$PUSHED_AT"
+          fi
+        displayName: Analyze $(repo_full_name)
+        workingDirectory: $(System.DefaultWorkingDirectory)
+        continueOnError: true
+        env:
+          REPO_ID: $(repo_id)
+          REPO_FULL_NAME: $(repo_full_name)
+          REPO_NAME: $(repo_name)
+          REMOTE_URL: $(remote_url)
+          PUSHED_AT: $(pushed_at)
+          DEFAULT_BRANCH: $(default_branch)
+          APISEC_PAT: $(APISEC_TOKEN)
+          DRY_RUN: ${{ parameters.dryRun }}
+      - publish: $(System.DefaultWorkingDirectory)/ts-updates
+        artifact: ts-update-$(repo_id)
+        displayName: Save scan record
+        condition: and(succeededOrFailed(), ne('${{ parameters.dryRun }}', 'True'))
+        continueOnError: true
+
+  - job: update_store
+    displayName: Update store
+    pool: ${{ parameters.pool }}
+    dependsOn: [plan, scan]
+    # Every run republishes the store, so the next run always finds it on the
+    # latest run.
+    # "SucceededWithIssues" is normal on a first run: there is no store to restore yet.
+    condition: and(always(), in(dependencies.plan.result, 'Succeeded', 'SucceededWithIssues'))
+    timeoutInMinutes: 15
+    variables:
+      ORGSCAN_VERSION: $[ dependencies.plan.outputs['plan.orgscan_version'] ]
+    steps:
+      - checkout: self
+        fetchDepth: 1
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: '3.11'
+      - bash: |
+          set -euo pipefail
+          python3 -m venv "$(Agent.TempDirectory)/orgscan"
+          "$(Agent.TempDirectory)/orgscan/bin/python" -m pip install --quiet \
+            "${ORGSCAN_SPEC:-$ORGSCAN_DEFAULT_SPEC}" "apisec-orgscan==$ORGSCAN_VERSION"
+          echo "##vso[task.prependpath]$(Agent.TempDirectory)/orgscan/bin"
+        displayName: Install apisec-orgscan
+      - task: DownloadPipelineArtifact@2
+        displayName: This run's scan records
+        continueOnError: true
+        inputs:
+          source: current
+          patterns: 'ts-update-*/*.json'
+          path: $(Pipeline.Workspace)/updates
+      - bash: |
+          set -euo pipefail
+          mkdir -p ts-updates
+          find "$(Pipeline.Workspace)/updates" -name '*.json' -exec cp {} ts-updates/ \; 2>/dev/null || true
+          apisec-orgscan merge
+        displayName: Merge
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      - publish: $(System.DefaultWorkingDirectory)/.cache/push-ts-store.json
+        artifact: push-ts-store
+        displayName: Save scan store

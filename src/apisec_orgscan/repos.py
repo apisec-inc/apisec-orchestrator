@@ -61,14 +61,17 @@ def select_candidates(
         pushed_at = repo.get("pushed_at") or ""
         if not force_full_scan and cache.get(repo_id, {}).get("pushed_at") == pushed_at:
             continue
-        candidates.append(
-            {
-                "repo_id": repo_id,
-                "repo_full_name": repo["full_name"],
-                "repo_name": repo["name"],
-                "pushed_at": pushed_at,
-            }
-        )
+        entry = {
+            "repo_id": repo_id,
+            "repo_full_name": repo["full_name"],
+            "repo_name": repo["name"],
+            "pushed_at": pushed_at,
+        }
+        # Azure Repos rows carry what the scan job needs to clone and identify the repo.
+        for key in ("remote_url", "default_branch"):
+            if repo.get(key):
+                entry[key] = repo[key]
+        candidates.append(entry)
         if len(candidates) >= cap:
             print(f"  Reached cap of {cap} repos; re-run for the remainder.", file=sys.stderr)
             break
