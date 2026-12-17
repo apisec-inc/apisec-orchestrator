@@ -105,12 +105,28 @@ def download_wheels(cli_version: str, orgscan_wheel_dir: Path, dest: Path, work:
         )  # fmt: skip
 
 
+def source_commit() -> str:
+    """The commit the kit is built from. Refuses a dirty tree, so a kit always matches a commit."""
+    dirty = subprocess.run(
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--", "src", "templates", "kits", "pyproject.toml"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    if dirty:
+        raise SystemExit(f"uncommitted changes; commit before building the kit:\n{dirty}")
+    return subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--orgscan-version", required=True, help="version stamped on the bundled apisec-orgscan")
     ap.add_argument("--cli-version", required=True, help="apisec-surface version to bundle")
     ap.add_argument("--out", type=Path, default=ROOT / "dist")
     args = ap.parse_args()
+    commit = source_commit()
 
     kit = args.out / "azure-repos-kit"
     shutil.rmtree(kit, ignore_errors=True)
@@ -129,6 +145,7 @@ def main() -> int:
         "{{CLI_VERSION}}", args.cli_version
     )
     (kit / "README.md").write_text(readme)
+    (kit / "SOURCE").write_text(f"apisec-inc/apisec-orchestrator@{commit}\n")
     shutil.copy(ROOT / "LICENSE", kit / "LICENSE")
 
     files = sorted(p for p in kit.rglob("*") if p.is_file())
@@ -143,7 +160,7 @@ def main() -> int:
             if p.is_file():
                 z.write(p, f"azure-repos-kit/{p.relative_to(kit).as_posix()}")
     wheels = len(list(packages.glob("*.whl")))
-    print(f"{kit} ({wheels} wheels), {archive} ({archive.stat().st_size / 1e6:.1f} MB)")
+    print(f"{kit} ({wheels} wheels, from {commit}), {archive} ({archive.stat().st_size / 1e6:.1f} MB)")
     return 0
 
 
