@@ -146,15 +146,18 @@ Requirements:
 
 - Your Azure DevOps organization is connected to Microsoft Entra ID, and the identity is in the
   same tenant.
-- The identity takes a **Basic** license in the organization (Stakeholder access can't read Azure
-  Repos).
-- Your own agents need the Azure CLI. Microsoft-hosted agents have it.
-- The Azure DevOps service connection type is in preview in Azure DevOps Services.
+- The identity takes **Basic** access (or higher) in the organization, which uses one paid license
+  there. Stakeholder access can't read Azure Repos.
+- Your own agents need the Azure CLI with its `azure-devops` extension (the task installs the
+  extension if it's missing and the agent can download it), and outbound HTTPS to
+  `login.microsoftonline.com` and `management.azure.com`. Microsoft-hosted agents have all of this.
+- Microsoft released the **Azure DevOps** service connection type as a preview.
 
 Steps (an Entra administrator and an Azure DevOps administrator):
 
 1. **Create the identity.** In the Azure portal, create a user-assigned managed identity (no
-   role assignments are needed), or use an existing service principal.
+   role assignments are needed; creating it, and its federated credential in step 3, needs Azure
+   rights), or use an existing service principal.
 2. **Add it to the organization.** **Organization settings > Users > Add users**: enter the
    identity's name or client ID, choose access level **Basic**, and add it to the **Readers**
    group of every project to scan.
@@ -164,8 +167,8 @@ Steps (an Entra administrator and an Azure DevOps administrator):
 4. **Switch the pipeline to it.** In `apisec-scan.yml`, set the default of the `adoAuth`
    parameter to `serviceConnection` (and of `azureDevOpsServiceConnection`, if you chose another
    name), then commit and push. The nightly run always uses these defaults.
-5. **Run it.** On the first run, Azure DevOps asks to permit the pipeline to use the service
-   connection. Select **Permit**. This is asked once per pipeline.
+5. **Run it.** On the first run, Azure DevOps may ask to permit the pipeline to use the service
+   connection. Select **Permit**; it covers every later run of the pipeline.
 
 You can remove `ADO_READ_PAT` from the variable group afterwards. The identity can read exactly
 the projects it is a Reader of, so the scan covers those projects.
@@ -192,8 +195,9 @@ the 250 places.
 | Plan | `the token was not accepted` or `Azure DevOps API error 401` | `ADO_READ_PAT` is invalid, expired or lacks Code (Read). Renew it and update the variable group. |
 | Plan | `The job token can see only this pipeline's own repository` | Set `ADO_READ_PAT` in the variable group. |
 | Plan | `Set the APISEC_REGISTRATION_CODE variable` | `APISEC_REGISTRATION_CODE` is missing or marked secret. Set it as a normal variable in the variable group. |
-| Get Azure DevOps token | `does not have access to Azure DevOps organization` or `TF401444` | Add the identity as a user with Basic access (managed identity step 2). |
-| Plan | `404 on https://dev.azure.com/<org>/<project>/_apis/git/repositories…; skipping` | The credential cannot read that project, so its repositories are left out of the scan. With a managed identity, add it to the project's Readers group. |
+| Plan | `TF401444` or `Azure DevOps API error 401`, with a managed identity | Add the identity to the organization with Basic access (managed identity step 2). |
+| Get Azure DevOps token | `AADSTS700223` or `AADSTS700238` | Workload identity federation is disabled or restricted in your Entra tenant. An Entra administrator allows it for your Azure DevOps organization. |
+| Plan | `404 on https://dev.azure.com/<org>/<project>/_apis/git/repositories…; skipping` | A project named in `ADO_PROJECTS` can't be read with the credential, so it is left out. With a managed identity, add it to the project's Readers group. Without `ADO_PROJECTS`, projects the credential can't read are left out with no message. |
 | Plan | The run waits for permission | Permit the pipeline to use the `apisec-surface` variable group (step 5) and, with a managed identity, the service connection. |
 | Install | `This kit supports Python 3.11 to 3.14 on the agent` | The agent's `python3` is outside that range. The step prints the version it found. |
 | Install | `No matching distribution found` | The agent is not Linux x86_64, or its glibc is older than 2.28. |
