@@ -15,6 +15,7 @@ downloaded from a package index at install time.
 | `apisec-scan.yml` | The pipeline |
 | `packages/` | APIsec org scan {{ORGSCAN_VERSION}}, APIsec Surface CLI {{CLI_VERSION}} and their dependencies, for Linux x86_64 with Python 3.11 to 3.14 |
 | `SHA256SUMS` | Checksums of every file in the kit |
+| `SOURCE` | The APIsec source commit the kit was built from |
 | `LICENSE` | License for the org scan |
 | `README.md` | These instructions |
 
@@ -28,8 +29,11 @@ sha256sum -c SHA256SUMS
 
 You need the prerequisites from *Org scan in Azure Repos: prerequisites*:
 
-- **Azure DevOps read token:** a personal access token with scope **Code (Read)** only, for the
-  pilot organization. Create it as a user with Basic access who can read every repository in scope.
+- **Azure DevOps read access**, one of:
+  - **A personal access token** with scope **Code (Read)** only, for the pilot organization,
+    created by a user with Basic access who can read every repository in scope; or
+  - **A managed identity** (or service principal) in Microsoft Entra ID, with no stored secret.
+    See [Using a managed identity instead of a personal access token](#using-a-managed-identity-instead-of-a-personal-access-token).
 - **APIsec token:** an API credential from your APIsec tenant (**API Credentials**), created by a
   USER or ADMIN, with **Create App** and **Get App**.
 - **Your APIsec registration code.**
@@ -81,7 +85,7 @@ In **Pipelines > Library**, add a variable group named exactly `apisec-surface`:
 | Variable | Value | Secret |
 |---|---|---|
 | `APISEC_TOKEN` | The APIsec token | Yes |
-| `ADO_READ_PAT` | The Azure DevOps read token | Yes |
+| `ADO_READ_PAT` | The Azure DevOps read token. Leave it out if you use a managed identity. | Yes |
 | `APISEC_ENDPOINT` | `https://api.apisecapps.com` | No |
 | `APISEC_REGISTRATION_CODE` | Your registration code. Leave it as a normal variable: the pipeline can't read it if it is marked secret. | No |
 | `ADO_PROJECTS` (optional) | Project names to scan, comma-separated. Leave it out to scan every project the token can read. | No |
@@ -131,6 +135,41 @@ From then on the pipeline runs every night at 02:00 UTC from the `main` branch a
 repositories whose default branch changed. To change the time, edit the `schedules` entry in
 `apisec-scan.yml`.
 
+## Using a managed identity instead of a personal access token
+
+The pipeline can read your repositories as a Microsoft Entra managed identity (or service
+principal) instead of with a personal access token. Each job gets a short-lived token at run time
+through an Azure DevOps service connection that uses workload identity federation, so no secret
+is stored. Personal access tokens remain supported; use whichever your organization allows.
+
+Requirements:
+
+- Your Azure DevOps organization is connected to Microsoft Entra ID, and the identity is in the
+  same tenant.
+- The identity takes a **Basic** license in the organization (Stakeholder access can't read Azure
+  Repos).
+- Your own agents need the Azure CLI. Microsoft-hosted agents have it.
+- The Azure DevOps service connection type is in preview in Azure DevOps Services.
+
+Steps (an Entra administrator and an Azure DevOps administrator):
+
+1. **Create the identity.** In the Azure portal, create a user-assigned managed identity (no
+   role assignments are needed), or use an existing service principal.
+2. **Add it to the organization.** **Organization settings > Users > Add users**: enter the
+   identity's name or client ID, choose access level **Basic**, and add it to the **Readers**
+   group of every project to scan.
+3. **Create the service connection.** In the host project, **Project settings > Service
+   connections > New service connection > Azure DevOps**. Select the identity and name the
+   connection `apisec-orgscan-identity`.
+4. **Switch the pipeline to it.** In `apisec-scan.yml`, set the default of the `adoAuth`
+   parameter to `serviceConnection` (and of `azureDevOpsServiceConnection`, if you chose another
+   name), then commit and push. The nightly run always uses these defaults.
+5. **Run it.** On the first run, Azure DevOps asks to permit the pipeline to use the service
+   connection. Select **Permit**. This is asked once per pipeline.
+
+You can remove `ADO_READ_PAT` from the variable group afterwards. The identity can read exactly
+the projects it is a Reader of, so the scan covers those projects.
+
 ## Running it by hand
 
 **Run pipeline** offers these options:
@@ -153,7 +192,9 @@ the 250 places.
 | Plan | `the token was not accepted` or `Azure DevOps API error 401` | `ADO_READ_PAT` is invalid, expired or lacks Code (Read). Renew it and update the variable group. |
 | Plan | `The job token can see only this pipeline's own repository` | Set `ADO_READ_PAT` in the variable group. |
 | Plan | `Set the APISEC_REGISTRATION_CODE variable` | `APISEC_REGISTRATION_CODE` is missing or marked secret. Set it as a normal variable in the variable group. |
-| Plan | The run waits for permission | Permit the pipeline to use the `apisec-surface` variable group (step 5). |
+| Get Azure DevOps token | `does not have access to Azure DevOps organization` or `TF401444` | Add the identity as a user with Basic access (managed identity step 2). |
+| Plan | `404 on https://dev.azure.com/<org>/<project>/_apis/git/repositories…; skipping` | The credential cannot read that project, so its repositories are left out of the scan. With a managed identity, add it to the project's Readers group. |
+| Plan | The run waits for permission | Permit the pipeline to use the `apisec-surface` variable group (step 5) and, with a managed identity, the service connection. |
 | Install | `This kit supports Python 3.11 to 3.14 on the agent` | The agent's `python3` is outside that range. The step prints the version it found. |
 | Install | `No matching distribution found` | The agent is not Linux x86_64, or its glibc is older than 2.28. |
 | Install | `ensurepip is not available` | Install the venv module on the agent (Ubuntu: `sudo apt install python3-venv`). |
@@ -166,7 +207,8 @@ minutes, the run shows as failed; the other repositories are still scanned and r
 ## Renewing the Azure DevOps token
 
 Before `ADO_READ_PAT` expires, create a new token with the same scope and replace the value in
-the `apisec-surface` variable group. Nothing else changes.
+the `apisec-surface` variable group. Nothing else changes. A managed identity has nothing to
+renew.
 
 ## Updating the kit
 
