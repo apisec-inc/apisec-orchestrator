@@ -34,7 +34,8 @@ def org_name(url: str) -> str:
 
 
 def request(url: str, token: str, kind: str) -> urllib.request.Request:
-    """``kind`` is ``pat`` (Basic auth) or ``bearer`` (the job's System.AccessToken)."""
+    """``kind`` is ``pat`` (Basic auth), or ``entra`` / ``bearer`` (Bearer: an Entra token or the
+    job's System.AccessToken)."""
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     if kind == "pat":
         auth = "Basic " + base64.b64encode(f":{token}".encode()).decode()
@@ -68,7 +69,8 @@ def get(url: str, token: str, kind: str) -> tuple[dict | None, dict]:
                     sys.exit(
                         f"Azure DevOps returned {ctype or 'no content type'} instead of JSON on {url}.\n"
                         "  Hint: the token was not accepted. Check that ADO_READ_PAT is valid and has "
-                        "Code (Read), or that the pipeline passes SYSTEM_ACCESSTOKEN."
+                        "Code (Read), that the managed identity is a user in this organization, or that "
+                        "the pipeline passes SYSTEM_ACCESSTOKEN."
                     )
                 return json.loads(raw), dict(resp.headers)
         except urllib.error.HTTPError as exc:
@@ -86,7 +88,8 @@ def get(url: str, token: str, kind: str) -> tuple[dict | None, dict]:
                 f"  body: {body}\n"
                 "  Hint: 401/403 means the token cannot read this. The job token reaches only "
                 "repositories its build service identity may read; for other projects grant that "
-                "identity Read, or set ADO_READ_PAT (Code: Read)."
+                "identity Read, or set ADO_READ_PAT (Code: Read). A managed identity needs Basic "
+                "access in the organization and Reader on each project."
             )
     return None, {}
 

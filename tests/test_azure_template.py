@@ -74,3 +74,57 @@ def test_later_jobs_install_the_orgscan_version_the_plan_job_used():
         assert jobs[name]["variables"]["ORGSCAN_VERSION"] == expected
         install = next(s["bash"] for s in jobs[name]["steps"] if "pip install" in s.get("bash", ""))
         assert '"apisec-orgscan==$ORGSCAN_VERSION"' in install
+
+
+MI_IF = "${{ if eq(parameters.adoAuth, 'serviceConnection') }}"
+
+
+def test_pat_stays_the_default_and_a_managed_identity_is_opt_in():
+    params = {p["name"]: p for p in _pipeline()["parameters"]}
+    assert params["adoAuth"]["default"] == "pat"
+    assert params["adoAuth"]["values"] == ["pat", "serviceConnection"]
+    jobs = _jobs()
+    for name in ("plan", "scan"):
+        block = next(s[MI_IF] for s in jobs[name]["steps"] if MI_IF in s)
+        task = block[0]
+        assert task["task"] == "AzureCLI@3"
+        assert task["inputs"]["connectionType"] == "azureDevOps"
+        assert (
+            task["inputs"]["azureDevOpsServiceConnection"] == "${{ parameters.azureDevOpsServiceConnection }}"
+        )
+        script = task["inputs"]["inlineScript"]
+        assert "--resource 499b84ac-1321-427f-aa17-267ca6975798" in script
+        assert "variable=ADO_ACCESS_TOKEN;issecret=true" in script
+    # The store job reads only its own pipeline's artifacts: the job token is enough.
+    assert not any(MI_IF in s for s in jobs["update_store"]["steps"])
+
+
+def test_the_token_step_runs_before_the_steps_that_use_it():
+    jobs = _jobs()
+    plan_steps = jobs["plan"]["steps"]
+    token_at = next(i for i, s in enumerate(plan_steps) if MI_IF in s)
+    plan_at = next(i for i, s in enumerate(plan_steps) if s.get("name") == "plan")
+    assert token_at < plan_at
+    assert plan_steps[plan_at]["env"]["ADO_ACCESS_TOKEN"] == "$(ADO_ACCESS_TOKEN)"
+    scan_steps = jobs["scan"]["steps"]
+    token_at = next(i for i, s in enumerate(scan_steps) if MI_IF in s)
+    clone_at = next(i for i, s in enumerate(scan_steps) if "git -c http.extraheader" in s.get("bash", ""))
+    assert token_at < clone_at
+    clone = scan_steps[clone_at]
+    assert clone["env"]["ADO_ACCESS_TOKEN"] == "$(ADO_ACCESS_TOKEN)"
+    # Managed identity first, then PAT, then the job token.
+    script = clone["bash"]
+    assert script.index("bearer $ADO_ACCESS_TOKEN") < script.index("basic") < script.index("bearer $SYSTEM")
+
+
+def test_every_job_starts_with_a_clean_workspace():
+    for job in _jobs().values():
+        assert job["workspace"] == {"clean": "all"}
+
+
+def test_python_task_only_on_microsoft_hosted_pools_and_version_checked():
+    for job in _jobs().values():
+        assert not any(s.get("task") == "UsePythonVersion@0" for s in job["steps"])
+        assert any("${{ if parameters.pool.vmImage }}" in s for s in job["steps"])
+    installs = [b for b in _bash_steps() if "pip install" in b]
+    assert all("(3, 11) <= v <= (3, 14)" in b for b in installs)

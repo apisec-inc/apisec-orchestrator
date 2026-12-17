@@ -44,7 +44,15 @@ def github_credential(env: Mapping[str, str]) -> tuple[str, str]:
 
 
 def azure_credential(env: Mapping[str, str]) -> tuple[str, str]:
-    """(kind, token) for Azure DevOps: a PAT when given, else the job's System.AccessToken."""
+    """(kind, token) for Azure DevOps, in order of preference.
+
+    ``entra``: ADO_ACCESS_TOKEN, a Microsoft Entra access token for Azure DevOps that the
+    pipeline gets at run time for a managed identity or service principal (no stored secret).
+    ``pat``: ADO_READ_PAT. ``bearer``: the job's own System.AccessToken.
+    """
+    entra = _defined(env.get("ADO_ACCESS_TOKEN", ""))
+    if entra:
+        return "entra", entra
     pat = _defined(env.get("ADO_READ_PAT", ""))
     if pat:
         return "pat", pat
@@ -84,8 +92,8 @@ def _plan_azure(env: Mapping[str, str]) -> int:
     kind, token = azure_credential(env)
     if not token:
         return _error(
-            "No Azure DevOps token: map SYSTEM_ACCESSTOKEN: $(System.AccessToken) into the plan step, "
-            "or set the ADO_READ_PAT secret."
+            "No Azure DevOps token: set adoAuth to serviceConnection (managed identity), set the "
+            "ADO_READ_PAT secret, or map SYSTEM_ACCESSTOKEN: $(System.AccessToken) into the plan step."
         )
     run_settings, warnings = settings.resolve(env)
     for warning in warnings:
@@ -97,8 +105,9 @@ def _plan_azure(env: Mapping[str, str]) -> int:
 
     if kind == "bearer":
         _warn(
-            "ADO_READ_PAT is not set, so the job token is used. With 'Protect access to repositories in "
-            "YAML pipelines' on (the Azure DevOps default) it reaches only this pipeline's own repository; "
+            "Neither a managed identity token nor ADO_READ_PAT is set, so the job token is used. With "
+            "'Protect access to repositories in YAML pipelines' on (the Azure DevOps default) it reaches "
+            "only this pipeline's own repository; use a managed identity (adoAuth: serviceConnection) or "
             "set ADO_READ_PAT (Code: Read) to scan the organization."
         )
     projects = [p.strip() for p in env.get("ADO_PROJECTS", "").split(",") if p.strip()]
@@ -113,8 +122,9 @@ def _plan_azure(env: Mapping[str, str]) -> int:
     if org_repos and all(r["full_name"] in exclude for r in org_repos) and kind == "bearer":
         return _error(
             "The job token can see only this pipeline's own repository, so there is nothing to scan. "
-            "Set the ADO_READ_PAT secret (Code: Read), or turn off 'Protect access to repositories in "
-            "YAML pipelines' and grant the build service Read on the repositories."
+            "Use a managed identity (adoAuth: serviceConnection), set the ADO_READ_PAT secret "
+            "(Code: Read), or turn off 'Protect access to repositories in YAML pipelines' and grant the "
+            "build service Read on the repositories."
         )
     empty = frozenset(r["full_name"] for r in org_repos if r.get("empty"))
     if empty:

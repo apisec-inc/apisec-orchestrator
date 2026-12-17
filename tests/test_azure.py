@@ -419,3 +419,30 @@ def test_store_restore_without_pipeline_variables_is_a_warning(capsys, monkeypat
     monkeypatch.setenv("SCM_PROVIDER", "azure")
     assert store.restore_azure({}) is False
     assert "type=warning" in capsys.readouterr().out
+
+
+def test_an_entra_token_is_preferred_and_sent_as_bearer():
+    env = {"ADO_ACCESS_TOKEN": "entra-token", "ADO_READ_PAT": "pat-secret", "SYSTEM_ACCESSTOKEN": "job"}
+    assert cli.azure_credential(env) == ("entra", "entra-token")
+    req = azure.request("https://dev.azure.com/Contoso/_apis/projects", "entra-token", "entra")
+    assert req.unredirected_hdrs["Authorization"] == "Bearer entra-token"
+
+
+def test_an_undefined_entra_token_falls_back_to_the_pat():
+    env = {"ADO_ACCESS_TOKEN": "$(ADO_ACCESS_TOKEN)", "ADO_READ_PAT": "pat-secret"}
+    assert cli.azure_credential(env) == ("pat", "pat-secret")
+
+
+def test_an_entra_token_does_not_warn_about_the_job_token(azure_plan_env, monkeypatch, capsys):
+    env = {k: v for k, v in azure_plan_env.items() if k != "ADO_READ_PAT"}
+    env["ADO_ACCESS_TOKEN"] = "entra-token"
+    seen = {}
+
+    def fake_list(org_url, token, kind, projects=None):
+        seen["auth"] = (token, kind)
+        return []
+
+    monkeypatch.setattr(azure_repos, "list_repos", fake_list)
+    cli.cmd_plan(argparse.Namespace(), env)
+    assert seen["auth"] == ("entra-token", "entra")
+    assert "job token is used" not in capsys.readouterr().out
