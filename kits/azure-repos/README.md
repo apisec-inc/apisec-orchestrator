@@ -16,7 +16,6 @@ downloaded from a package index at install time.
 | `packages/` | APIsec org scan {{ORGSCAN_VERSION}}, APIsec Surface CLI {{CLI_VERSION}} and their dependencies, for Linux x86_64 with Python 3.11 to 3.14 |
 | `SHA256SUMS` | Checksums of every file in the kit |
 | `SOURCE` | The APIsec source commit the kit was built from |
-| `LICENSE` | License for the org scan |
 | `README.md` | These instructions |
 
 Check the files before you commit them:

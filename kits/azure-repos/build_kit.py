@@ -2,7 +2,7 @@
 
     python kits/azure-repos/build_kit.py --orgscan-version 1.2.0rc2 --cli-version 1.8.1
 
-Writes dist/azure-repos-kit/ (README.md, apisec-scan.yml, LICENSE, packages/, SHA256SUMS) and
+Writes dist/azure-repos-kit/ (README.md, apisec-scan.yml, SOURCE, packages/, SHA256SUMS) and
 dist/azure-repos-kit.zip. The pipeline is templates/azure-pipelines/apisec-scan.yml with an
 offline block added: installs come only from packages/, with both versions pinned.
 
@@ -146,7 +146,6 @@ def main() -> int:
     )
     (kit / "README.md").write_text(readme)
     (kit / "SOURCE").write_text(f"apisec-inc/apisec-orchestrator@{commit}\n")
-    shutil.copy(ROOT / "LICENSE", kit / "LICENSE")
 
     files = sorted(p for p in kit.rglob("*") if p.is_file())
     (kit / "SHA256SUMS").write_text(
