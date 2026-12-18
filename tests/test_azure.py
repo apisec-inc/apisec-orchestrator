@@ -153,11 +153,14 @@ def test_forbidden_exits_with_a_permissions_hint(monkeypatch):
 # --- ci shim --------------------------------------------------------------
 
 
-def test_provider_defaults_to_github_and_rejects_unknown():
+def test_provider_defaults_to_github_and_falls_back_on_unknown(capsys):
     assert ci.provider({}) == "github"
+    assert ci.provider({"SCM_PROVIDER": ""}) == "github"
     assert ci.provider({"SCM_PROVIDER": " Azure "}) == "azure"
-    with pytest.raises(SystemExit):
-        ci.provider({"SCM_PROVIDER": "gitlab"})
+    assert ci.provider({"SCM_PROVIDER": "gitlab"}) == "github"
+    assert ci.provider({"SCM_PROVIDER": "gitlab"}) == "github"
+    err = capsys.readouterr().err
+    assert err.count("::warning") == 1 and "gitlab" in err
 
 
 def test_azure_outputs_are_logging_commands(capsys):

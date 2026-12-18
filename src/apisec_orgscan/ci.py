@@ -17,11 +17,26 @@ PROVIDERS = (GITHUB, AZURE)
 TITLE = "APIsec Surface"
 
 
+_warned: set[str] = set()
+
+
 def provider(env: Mapping[str, str] | None = None) -> str:
+    """``azure`` only when SCM_PROVIDER says so; anything else runs the GitHub path.
+
+    An unrecognised value falls back to GitHub with one warning rather than failing,
+    so a GitHub org scan never breaks on an unrelated SCM_PROVIDER variable.
+    """
     env = os.environ if env is None else env
     value = (env.get("SCM_PROVIDER") or GITHUB).strip().lower() or GITHUB
     if value not in PROVIDERS:
-        sys.exit(f"SCM_PROVIDER must be one of {', '.join(PROVIDERS)}; got '{value}'.")
+        if value not in _warned:
+            _warned.add(value)
+            print(
+                f"::warning title={TITLE}::SCM_PROVIDER is '{value}', which is not one of "
+                f"{', '.join(PROVIDERS)}; running as GitHub Actions.",
+                file=sys.stderr,
+            )
+        return GITHUB
     return value
 
 
