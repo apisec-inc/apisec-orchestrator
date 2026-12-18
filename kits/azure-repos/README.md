@@ -55,10 +55,11 @@ You need the prerequisites from *Org scan in Azure Repos: prerequisites*:
 ### 1. Create the host repository
 
 In the project that will hold the pipeline, create an empty repository, for example
-`apisec-orgscan`. Then push the kit to its `main` branch, either from GitHub:
+`apisec-orgscan`. Then push the kit to its `main` branch, either from the GitHub repository
+APIsec shared with you:
 
 ```bash
-git clone --branch azure-repos-kit --single-branch https://github.com/apisec-inc/apisec-orchestrator.git apisec-orgscan
+git clone <kit repository URL> apisec-orgscan
 cd apisec-orgscan
 sha256sum -c SHA256SUMS
 git remote set-url origin https://dev.azure.com/<organization>/<project>/_git/apisec-orgscan
@@ -134,6 +135,25 @@ applications in your APIsec tenant.
 From then on the pipeline runs every night at 02:00 UTC from the `main` branch and scans only the
 repositories whose default branch changed. To change the time, edit the `schedules` entry in
 `apisec-scan.yml`.
+
+## Choosing what to scan
+
+Each run scans the repositories that pass all of these filters:
+
+1. **What the credential can read.** A personal access token sees what its creator can read. A
+   managed identity sees the projects where it is a Reader.
+2. **`ADO_PROJECTS`**, if set: only these projects. Leave it out to scan every project the
+   credential can read.
+3. **`EXCLUDE_REPOS`**, if set: these repositories are skipped.
+4. Empty and disabled repositories are always skipped.
+
+There is no list of repositories to include. To scan a few repositories, name their projects in
+`ADO_PROJECTS` and exclude the rest with `EXCLUDE_REPOS`. Only each repository's default branch
+is scanned.
+
+For a first test, set **Most repositories this run** to a small number, for example 5, when you
+start a run by hand. The dry run's `Scan plan` lists exactly which repositories a run would
+scan, so you can check the scope before uploading anything.
 
 ## Using a managed identity instead of a personal access token
 
